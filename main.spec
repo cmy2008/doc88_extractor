@@ -10,7 +10,6 @@ a = Analysis(
     pathex=[],
     binaries=[],
     datas=datas,
-    hiddenimports=['chardet', 'qrcode'],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
@@ -23,7 +22,6 @@ pyz = PYZ(a.pure)
 exe = EXE(
     pyz,
     a.scripts,
-    [('W ignore', None, 'OPTION')],
     exclude_binaries=True,
     name='doc88_extractor',
     debug=False,
