@@ -416,7 +416,7 @@ class Update:
         binary = self._tool_binary_name(tool_name)
         try:
             run=subprocess.run(
-                [binary, "--version"],
+                [f"./{binary}", "--version"],
                 capture_output=True,
                 text=True,
             )
@@ -444,7 +444,7 @@ class Update:
         """统一检查并下载所有必需 / 可选工具。
 
         必需：Java 环境 + ffdec、presse
-        可选：svg2pdf（仅在 swf2svg 模式下检查）
+        可选：svg2pdf（仅在 swf2svg 模式下检查，不可用时回退为 SWF→PDF）
         """
         # ---- 必需：Java + ffdec ----
         if not self.check_java():
@@ -489,41 +489,35 @@ class Update:
                 "否则将会导致字体丢失，若只需要 SVG 文件可关闭清理功能，"
                 "文件将会生成到对应文档 ID 目录下的 svg 目录"
             )
-            svg2pdf_bin = self._tool_binary_name("svg2pdf")
-            if not os.path.isfile(svg2pdf_bin):
-                if platform.system() in ("Windows", "Linux", "Darwin"):
-                    if choose(
-                        "检测到 svg2pdf 工具未下载，是否下载？ (Y/n): "
-                    ):
-                        if not self._download_tool("svg2pdf"):
-                            print(
-                                "svg2pdf 工具安装失败，"
-                                "将继续以 SWF 到 PDF 方式转换。"
-                            )
-                            self.cfg2.swf2svg = False
-                    else:
-                        print(
-                            "未下载 svg2pdf 工具，无法进行 SVG 转 PDF 操作。"
-                        )
-                        self.cfg2.swf2svg = False
-                else:
-                    self.cfg2.swf2svg = False
+            self.check_svg2pdf()
 
         return True
 
     def check_svg2pdf(self) -> bool:
-        """检查 svg2pdf 工具是否就绪，必要时触发下载。"""
+        """检查 svg2pdf 工具是否就绪，必要时触发下载。
+
+        工具不可用时自动关闭 ``swf2svg``，回退到 SWF 直接转 PDF。
+
+        Returns:
+            是否可以使用 SVG 转 PDF（未启用 ``swf2svg`` 时视为可用）。
+        """
         if not self.cfg2.swf2svg:
             return True
 
-        svg2pdf_name = self._tool_binary_name("svg2pdf")
-        if not os.path.isfile(svg2pdf_name):
-            if platform.system() in ("Windows", "Linux", "Darwin"):
-                if choose(
-                    "检测到 svg2pdf 工具未下载，是否下载？ (Y/n): "
-                ):
-                    return self._download_tool("svg2pdf")
-                print("未下载 svg2pdf 工具，无法进行 SVG 转 PDF 操作。")
-                return False
+        if os.path.isfile(self._tool_binary_name("svg2pdf")):
+            return True
+
+        if platform.system() not in ("Windows", "Linux", "Darwin"):
+            print("当前平台不支持自动下载 svg2pdf，将继续以 SWF 到 PDF 方式转换。")
+            self.cfg2.swf2svg = False
             return False
-        return True
+
+        if choose("检测到 svg2pdf 工具未下载，是否下载？ (Y/n): "):
+            if self._download_tool("svg2pdf"):
+                return True
+            print("svg2pdf 工具安装失败，将继续以 SWF 到 PDF 方式转换。")
+        else:
+            print("未下载 svg2pdf 工具，无法进行 SVG 转 PDF 操作。")
+
+        self.cfg2.swf2svg = False
+        return False

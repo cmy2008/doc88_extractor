@@ -6,6 +6,7 @@
 
 import os
 import tarfile
+import tempfile
 import time
 import zipfile
 from pathlib import Path
@@ -129,10 +130,53 @@ def writes_file(data: str, path: str) -> None:
         f.write(data)
 
 
+def atomic_writes_file(data: str, path: str) -> None:
+    """原子地写入文本文件。
+
+    先写入同目录下的临时文件，再用 ``os.replace`` 覆盖目标文件，
+    避免并发写入时其他线程/进程读到只写了一半的内容。
+    """
+    target = str(ospath(path))
+    directory = os.path.dirname(target) or "."
+    fd, tmp_path = tempfile.mkstemp(dir=directory, prefix=".tmp-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(data)
+            f.flush()
+        # Windows 上目标文件正被其他线程/进程读取时，os.replace 可能抛出
+        # PermissionError，短暂重试等待读取结束即可。
+        for attempt in range(10):
+            try:
+                os.replace(tmp_path, target)
+                return
+            except PermissionError:
+                if attempt == 9:
+                    raise
+                time.sleep(0.01 * (attempt + 1))
+    except BaseException:
+        try:
+            os.remove(tmp_path)
+        except OSError:
+            pass
+        raise
+
+
 def read_file(path: str) -> str:
-    """以文本模式读取文件全部内容。"""
-    with open(ospath(path), "r", encoding="utf-8") as file:
-        return file.read()
+    """以文本模式读取文件全部内容。
+
+    文件可能正被 ``atomic_writes_file`` 原子替换，Windows 上偶尔会因
+    共享冲突抛出 ``PermissionError``，此处做短暂重试。
+    """
+    target = ospath(path)
+    for attempt in range(10):
+        try:
+            with open(target, "r", encoding="utf-8") as file:
+                return file.read()
+        except PermissionError:
+            if attempt == 9:
+                raise
+            time.sleep(0.01 * (attempt + 1))
+    raise AssertionError("unreachable")
 
 
 def load_file(path: str) -> bytes:

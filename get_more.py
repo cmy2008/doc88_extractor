@@ -6,11 +6,12 @@
 
 import gc
 import json
+import os
 import struct
 import requests
 from compressor import Compressor
 from gen_cfg import GenConfig, pk_cache_name
-from utils import ospath, read_file, write_file, writes_file, get_request
+from utils import atomic_writes_file, ospath, read_file, write_file, get_request
 
 
 class GetMore:
@@ -30,18 +31,40 @@ class GetMore:
         self.PH_data = requests.get(self.cfg.ph(self.level).url).content
         self.progressfile = filepath + "progress.json"
         self.progress: dict = {"pk": [], "ph": []}
+        # 先读取已有进度，避免每次扫描都覆盖之前楼层/页面记录的缓存进度
+        if os.path.isfile(ospath(self.progressfile)):
+            self.read_progress()
         self.save_progress("ph", self.level)
         self.PK_data = bytearray()
         self.ids: list[str] = []
 
     def read_progress(self) -> None:
         """从磁盘读取下载进度。"""
-        self.progress = json.loads(read_file(self.progressfile))
+        try:
+            progress = json.loads(read_file(self.progressfile))
+            if not isinstance(progress, dict):
+                progress = {}
+        except (OSError, ValueError):
+            progress = {}
+        self.progress = {
+            "pk": (
+                progress.get("pk", [])
+                if isinstance(progress.get("pk"), list)
+                else []
+            ),
+            "ph": (
+                progress.get("ph", [])
+                if isinstance(progress.get("ph"), list)
+                else []
+            ),
+        }
 
     def save_progress(self, progress_type: str, page: int) -> None:
         """保存下载进度到磁盘。"""
-        self.progress[progress_type].append(page)
-        writes_file(json.dumps(self.progress), self.progressfile)
+        pages = self.progress[progress_type]
+        if page not in pages:
+            pages.append(page)
+        atomic_writes_file(json.dumps(self.progress), self.progressfile)
 
     def start(self) -> list[str] | None:
         """开始扫描流程。"""

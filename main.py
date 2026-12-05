@@ -20,6 +20,7 @@ import json  # noqa: E402
 import re  # noqa: E402
 import shutil  # noqa: E402
 import subprocess  # noqa: E402
+import threading  # noqa: E402
 import time  # noqa: E402
 from concurrent.futures import ThreadPoolExecutor  # noqa: E402
 from coder import decode, encode, key2  # noqa: E402
@@ -32,6 +33,7 @@ from get_more import GetMore  # noqa: E402
 from updater import Update  # noqa: E402
 from xml.parsers.expat import ExpatError
 from utils import (  # noqa: E402
+    atomic_writes_file,
     choose,
     download,
     get_request,
@@ -63,7 +65,7 @@ def get_main_from_url(url: str, way: int = 2) -> dict | bool:
     Returns:
         配置字典，或 False（WAF 检测且用户拒绝使用 CDN）。
     """
-    if url.find(f"{_DOC88_DOMAIN}/p-") == -1 and url.find(f"_CDN_DOMAIN/p-") == -1:
+    if url.find(f"{_DOC88_DOMAIN}/p-") == -1 and url.find(f"{_CDN_DOMAIN}/p-") == -1:
         raise Exception("Invalid URL!")
     # 加载 cookie.json
     cookie: dict = {}
@@ -280,6 +282,8 @@ class Downloader:
         self.cfg = cfg
         self.downloaded = True
         self.progressfile = cfg2.dir_path + "progress.json"
+        # 多个下载线程会并发更新进度，所有进度写入都必须串行化
+        self._progress_lock = threading.Lock()
         if os.path.isfile(ospath(self.progressfile)):
             self._read_progress()
         else:
@@ -288,23 +292,38 @@ class Downloader:
     def _read_progress(self) -> None:
         try:
             progress = json.loads(read_file(self.progressfile))
-        except json.decoder.JSONDecodeError:
+            if not isinstance(progress, dict):
+                progress = {}
+        except (OSError, ValueError):
             progress = {}
+
+        def valid_items(ptype: str, items: list) -> list[int]:
+            """去重，并仅保留确实存在对应缓存文件的进度条目。"""
+            name = ph_cache_name if ptype == "ph" else pk_cache_name
+            result: list[int] = []
+            seen: set[int] = set()
+            for item in items if isinstance(items, list) else []:
+                if not isinstance(item, int) or item in seen:
+                    continue
+                if os.path.isfile(ospath(cfg2.dir_path + name(item))):
+                    seen.add(item)
+                    result.append(item)
+            return result
+
         # 仅信任确实存在对应缓存文件的进度条目，兼容旧命名缓存
         self.progress = {
-            "ph": [
-                level for level in progress.get("ph", [])
-                if os.path.isfile(ospath(cfg2.dir_path + ph_cache_name(level)))
-            ],
-            "pk": [
-                page for page in progress.get("pk", [])
-                if os.path.isfile(ospath(cfg2.dir_path + pk_cache_name(page)))
-            ],
+            "ph": valid_items("ph", progress.get("ph", [])),
+            "pk": valid_items("pk", progress.get("pk", [])),
         }
 
     def save_progress(self, ptype: str, page: int) -> None:
-        self.progress[ptype].append(page)
-        writes_file(json.dumps(self.progress), self.progressfile)
+        # 整个“追加 + 序列化 + 落盘”过程加锁，避免线程间互相覆盖或写出半截 JSON；
+        # 原子替换则保证其他进程读取时不会读到中间状态。
+        with self._progress_lock:
+            pages = self.progress[ptype]
+            if page not in pages:
+                pages.append(page)
+            atomic_writes_file(json.dumps(self.progress), self.progressfile)
 
     def download_ph(self, i: int) -> None:
         """下载单个 PH 文件。"""
