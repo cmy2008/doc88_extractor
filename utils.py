@@ -11,6 +11,7 @@ import time
 import zipfile
 from pathlib import Path
 from typing import Union
+from urllib.parse import urlsplit
 
 import requests
 from curl_cffi import requests as requests_cffi
@@ -82,6 +83,15 @@ _DEFAULT_USER_AGENT = (
     "(KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36 Edg/150.0.0.0"
 )
 
+_DOC88_HOME = "https://www.doc88.com/"
+_ACCEPT_NAVIGATE = (
+    "text/html,application/xhtml+xml,application/xml;q=0.9,"
+    "image/avif,image/webp,image/apng,*/*;q=0.8,"
+    "application/signed-exchange;v=b3;q=0.7"
+)
+_ACCEPT_XHR = "application/json, text/javascript, */*; q=0.01"
+_ACCEPT_LANGUAGE = "zh-CN,zh;q=0.9,en;q=0.8,en-GB;q=0.7,en-US;q=0.6"
+
 try:
     _user_agent = UserAgent(platforms="desktop")
 except Exception:
@@ -116,44 +126,243 @@ def ensure_user_agent() -> str:
     return user_agent
 
 
+def impersonate_for_user_agent(user_agent: str) -> str:
+    """根据 User-Agent 选择 curl_cffi 的浏览器指纹，避免 UA 与指纹不一致。"""
+    if "Edg/" in user_agent:
+        # Edge 与 Chrome 同为 Chromium；使用新版 Chrome 指纹可支持 zstd 等新特性
+        return "chrome"
+    if "Firefox/" in user_agent:
+        return "firefox"
+    if (
+        "Safari/" in user_agent
+        and "Chrome/" not in user_agent
+        and "Chromium/" not in user_agent
+    ):
+        return "safari"
+    return "chrome"
+
+
+def _client_hint_headers(user_agent: str) -> dict[str, str]:
+    """根据 User-Agent 生成 Chromium 系浏览器的 Client Hints。"""
+    platform = None
+    if "Windows" in user_agent:
+        platform = '"Windows"'
+    elif "Macintosh" in user_agent or "Mac OS X" in user_agent:
+        platform = '"macOS"'
+    elif "CrOS" in user_agent:
+        platform = '"Chrome OS"'
+    elif "Linux" in user_agent or "X11" in user_agent:
+        platform = '"Linux"'
+
+    if "Edg/" in user_agent:
+        version = user_agent.split("Edg/", 1)[1].split(".", 1)[0]
+        brands = (
+            f'"Chromium";v="{version}", "Not.A/Brand";v="24", '
+            f'"Microsoft Edge";v="{version}"'
+        )
+    elif "OPR/" in user_agent:
+        version = user_agent.split("OPR/", 1)[1].split(".", 1)[0]
+        brands = (
+            f'"Chromium";v="{version}", "Not.A/Brand";v="24", '
+            f'"Opera";v="{version}"'
+        )
+    elif "Chrome/" in user_agent:
+        version = user_agent.split("Chrome/", 1)[1].split(".", 1)[0]
+        brands = (
+            f'"Chromium";v="{version}", "Not.A/Brand";v="24", '
+            f'"Google Chrome";v="{version}"'
+        )
+    else:
+        # Firefox / Safari 不发送 Sec-CH-UA 系列请求头
+        return {}
+
+    hints = {"sec-ch-ua": brands, "sec-ch-ua-mobile": "?0"}
+    if platform:
+        hints["sec-ch-ua-platform"] = platform
+    return hints
+
+
+def _site_key(host: str) -> str:
+    """返回用于判断同站点的简化主域名（例如 ebt244.doc88.com -> doc88.com）。"""
+    parts = host.split(".")
+    if len(parts) >= 2:
+        return ".".join(parts[-2:])
+    return host
+
+
+def _origin_of(url: str) -> str:
+    """返回 URL 的 origin（scheme://host[:port]）。"""
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        return ""
+    if parsed.scheme and parsed.netloc:
+        return f"{parsed.scheme}://{parsed.netloc}"
+    return ""
+
+
+def _sec_fetch_site(url: str, referer: str) -> str:
+    """根据请求 URL 与 Referer 判断 Sec-Fetch-Site。"""
+    if not referer:
+        return "none"
+    try:
+        parsed = urlsplit(url)
+        referer_parsed = urlsplit(referer)
+    except ValueError:
+        return "same-origin"
+    host = parsed.hostname or ""
+    referer_host = referer_parsed.hostname or ""
+    if not host or not referer_host:
+        return "same-origin"
+    if parsed.scheme == referer_parsed.scheme and host == referer_host:
+        return "same-origin"
+    if (
+        parsed.scheme == referer_parsed.scheme
+        and _site_key(host) == _site_key(referer_host)
+    ):
+        return "same-site"
+    return "cross-site"
+
+
+def build_headers(
+    *,
+    url: str = "",
+    profile: str = "navigate",
+    cookie: dict | None = None,
+    referer: bool | str = True,
+    accept: str | None = None,
+    content_type: str | None = None,
+    origin: str | None = None,
+) -> dict[str, str]:
+    """构造接近真实浏览器的请求头。
+
+    Args:
+        url: 请求地址，用于判断 Sec-Fetch-Site。
+        profile: 请求类型：``navigate``（页面导航）、``xhr``（Ajax/API）、
+            ``fetch``（浏览器 fetch 跨域下载）或 ``simple``（简单请求）。
+        cookie: 要携带的 Cookie 字典。
+        referer: True 使用 doc88 首页，False 不发送，字符串则使用指定值。
+        accept: 覆盖默认 Accept。
+        content_type: 非空时添加 Content-Type。
+        origin: 非空时添加 Origin。``fetch`` 模式未指定时自动使用 Referer 的 origin。
+
+    Returns:
+        构造好的请求头字典。
+    """
+    user_agent = getattr(cfg2, "user_agent", "") or random_user_agent()
+
+    if referer is True:
+        referer_url = _DOC88_HOME
+    elif isinstance(referer, str) and referer:
+        referer_url = referer
+    else:
+        referer_url = ""
+
+    headers: dict[str, str] = {
+        "User-Agent": user_agent,
+        "Accept-Language": _ACCEPT_LANGUAGE,
+    }
+    headers.update(_client_hint_headers(user_agent))
+
+    if referer_url:
+        headers["Referer"] = referer_url
+
+    if profile == "navigate":
+        headers["Accept"] = accept or _ACCEPT_NAVIGATE
+        headers["Sec-Fetch-Dest"] = "document"
+        headers["Sec-Fetch-Mode"] = "navigate"
+        headers["Sec-Fetch-Site"] = (
+            _sec_fetch_site(url, referer_url) if referer_url else "none"
+        )
+        headers["Upgrade-Insecure-Requests"] = "1"
+        headers["Cache-Control"] = "no-cache"
+        headers["Pragma"] = "no-cache"
+    elif profile == "xhr":
+        headers["Accept"] = accept or _ACCEPT_XHR
+        headers["X-Requested-With"] = "XMLHttpRequest"
+        headers["Sec-Fetch-Dest"] = "empty"
+        headers["Sec-Fetch-Mode"] = "cors"
+        headers["Sec-Fetch-Site"] = (
+            _sec_fetch_site(url, referer_url) if referer_url else "none"
+        )
+        headers["Cache-Control"] = "no-cache"
+        headers["Pragma"] = "no-cache"
+    elif profile == "fetch":
+        # 浏览器 fetch 默认请求：Accept */*、CORS、无 Content-Type；Cookie 由调用方决定
+        headers["Accept"] = accept or "*/*"
+        headers["Sec-Fetch-Dest"] = "empty"
+        headers["Sec-Fetch-Mode"] = "cors"
+        headers["Sec-Fetch-Site"] = (
+            _sec_fetch_site(url, referer_url) if referer_url else "none"
+        )
+        if not origin:
+            origin = _origin_of(referer_url)
+    else:
+        headers["Accept"] = accept or "*/*"
+
+    if origin:
+        headers["Origin"] = origin
+    if content_type:
+        headers["Content-Type"] = content_type
+    if cookie:
+        headers["Cookie"] = "; ".join(f"{k}={v}" for k, v in cookie.items())
+    return headers
+
+
 def get_request(
     url: str,
-    referer: bool = True,
+    referer: bool | str = True,
     cffi: bool = False,
-    content_type: str = "text/html; charset=utf-8",
+    content_type: str | None = None,
     stream: bool = False,
     timeout: int = 30,
-    cookie: dict = None,
+    cookie: dict | None = None,
+    *,
+    profile: str = "navigate",
+    accept: str | None = None,
+    origin: str | None = None,
+    headers: dict | None = None,
 ) -> requests.Response:
     """发送 GET 请求，可选用 curl_cffi 模拟浏览器指纹。
 
     Args:
         url: 请求 URL。
-        referer: 是否携带 Referer 头。
-        cffi: 是否使用 curl_cffi 模拟 Edge 浏览器。
-        content_type: Content-Type 头部的值。
+        referer: True 使用 doc88 首页，False 不发送，字符串则使用指定值。
+        cffi: 是否使用 curl_cffi 模拟与 UA 对应的浏览器指纹。
+        content_type: Content-Type 头部的值，默认不发送。
         stream: 是否以流模式获取响应。
         timeout: 请求超时时间（秒）。
-        proxy: 可选代理设置，格式为字典，例如 {"http": "http://
+        cookie: 要携带的 Cookie 字典。
+        profile: 请求头类型：``navigate``、``xhr``、``fetch`` 或 ``simple``。
+        accept: 覆盖默认 Accept。
+        origin: 非空时添加 Origin。
+        headers: 额外的请求头，会覆盖同名默认头。
+
     Returns:
         requests.Response 或 curl_cffi 的 Response。
     """
-    headers = {
-        "User-Agent": getattr(cfg2, "user_agent", "") or random_user_agent(),
-        "Content-Type": content_type,
-        "Referer": "https://www.doc88.com/",
-    }
-    if not referer:
-        headers.pop("Referer", None)
-    if content_type == "":
-        headers.pop("Content-Type", None)
-    if cookie is not None:
-        headers["Cookie"] = "; ".join(f"{k}={v}" for k, v in cookie.items())
+    request_headers = build_headers(
+        url=url,
+        profile=profile,
+        cookie=cookie,
+        referer=referer,
+        accept=accept,
+        content_type=content_type,
+        origin=origin,
+    )
+    if headers:
+        request_headers.update(headers)
     if cffi:
         return requests_cffi.get(
-            url, headers=headers, impersonate="chrome", stream=stream, timeout=timeout
+            url,
+            headers=request_headers,
+            impersonate=impersonate_for_user_agent(request_headers["User-Agent"]),
+            stream=stream,
+            timeout=timeout,
         )
-    return requests.get(url, headers=headers, stream=stream, timeout=timeout)
+    return requests.get(
+        url, headers=request_headers, stream=stream, timeout=timeout
+    )
 
 
 def write_file(data: bytes, path: str) -> None:
@@ -225,8 +434,33 @@ def load_file(path: str) -> bytes:
 
 @retry(stop_max_attempt_number=3, wait_fixed=500)
 def download(url: str, filepath: str) -> None:
-    """下载文件（含重试机制）。"""
-    write_file(get_request(url, referer=False).content, filepath)
+    """下载文件（含重试机制）。
+
+    doc88 的 EBT 文件使用网页端 ``fetch(..., {mode: "cors",
+    credentials: "omit"})`` 的请求特征；GitHub 等外部资源则使用简单请求头。
+    """
+    host = urlsplit(url).hostname or ""
+    is_doc88 = (
+        host == "doc88.com"
+        or host.endswith(".doc88.com")
+        or host == "doc88.piglin.eu.org"
+        or host.endswith(".doc88.piglin.eu.org")
+    )
+    if is_doc88:
+        response = get_request(
+            url,
+            referer=True,
+            profile="fetch",
+            accept="*/*",
+        )
+    else:
+        response = get_request(
+            url,
+            referer=False,
+            profile="simple",
+            accept="*/*",
+        )
+    write_file(response.content, filepath)
 
 
 def extract(file_path: str, topath: str) -> None:
@@ -257,6 +491,8 @@ class GitHubRelease:
         version_info = get_request(
             f"https://api.github.com/repos/{repo}/releases/latest",
             referer=False,
+            profile="simple",
+            accept="application/vnd.github+json",
         ).json()
         self.latest_version: str = version_info["tag_name"]
         if n != -1:

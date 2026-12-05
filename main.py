@@ -32,6 +32,7 @@ from gen_cfg import GenConfig, ph_cache_name, pk_cache_name  # noqa: E402
 from get_more import GetMore  # noqa: E402
 from updater import Update  # noqa: E402
 from xml.parsers.expat import ExpatError
+from login import main as login  # noqa: E402
 from utils import (  # noqa: E402
     atomic_writes_file,
     choose,
@@ -60,7 +61,7 @@ _RESIZE_SWF = True
 # Cookie 管理
 # ---------------------------------------------------------------------------
 
-def load_cookie(path: str = "cookie.json") -> dict:
+def load_cookie(path: str = "cookie.txt") -> dict:
     """读取 cookie 文件"""
     try:
         raw = read_file(path)
@@ -70,17 +71,18 @@ def load_cookie(path: str = "cookie.json") -> dict:
     try:
         data = json.loads(decode(raw))
     except (TypeError, ValueError):
-        if choose("cookie.json 无效，是否删除并重新获取？ (Y/n): "):
+        if choose("cookie.txt 无效，是否删除并重新获取？ (Y/n): "):
             os.remove(path)
             cookie = get_cookie()
             save_cookie(cookie)
             return cookie
+        return {}
     if isinstance(data, dict):
         return data
     return {}
 
 
-def save_cookie(cookie: dict, path: str = "cookie.json") -> None:
+def save_cookie(cookie: dict, path: str = "cookie.txt") -> None:
     """使用 base 变体 1 加密保存 cookie 文件。"""
     atomic_writes_file(encode(json.dumps(cookie)), path)
 
@@ -88,7 +90,7 @@ def save_cookie(cookie: dict, path: str = "cookie.json") -> None:
 def get_cookie(cookie: dict | None = None) -> dict:
     """携带已有 Cookie 请求 doc88 首页，返回响应中新增/变更的 Cookie。"""
     response = get_request(
-        _DOC88_HOME, referer=False, cffi=True, cookie=cookie
+        _DOC88_HOME, referer=True, cffi=True, cookie=cookie
     )
     if response.status_code != 200:
         raise RuntimeError(f"HTTP {response.status_code}")
@@ -96,7 +98,7 @@ def get_cookie(cookie: dict | None = None) -> dict:
 
 
 def refresh_cookie(retries: int = 3) -> bool:
-    """携带已有 Cookie 请求 doc88 首页，并按需加密更新 cookie.json。
+    """携带已有 Cookie 请求 doc88 首页，并按需加密更新 cookie.txt。
 
     保留已有 Cookie（例如手动填写的 JSESSIONID），同名项以新值为准。
     若响应未返回 Cookie，或返回的 Cookie 与已有内容一致，则跳过写入。
@@ -135,7 +137,7 @@ def refresh_cookie(retries: int = 3) -> bool:
 # URL 解析
 # ---------------------------------------------------------------------------
 
-def get_main_from_url(url: str, way: int = 2) -> dict | bool:
+def get_main_from_url(url: str, way: int = 1) -> dict | bool:
     """从 doc88 页面 URL 提取文档配置数据。
 
     Returns:
@@ -143,7 +145,7 @@ def get_main_from_url(url: str, way: int = 2) -> dict | bool:
     """
     if url.find(f"{_DOC88_DOMAIN}/p-") == -1 and url.find(f"{_CDN_DOMAIN}/p-") == -1:
         raise Exception("Invalid URL!")
-    # 加载 cookie.json
+    # 加载 cookie.txt
     cookie = load_cookie()
     # 方法 1
     if way == 1:
@@ -201,7 +203,13 @@ def get_main_from_url(url: str, way: int = 2) -> dict | bool:
 def get_main_from_xml(p_code: str, cookie: dict = None) -> dict:
     """从 doc88 XML 接口获取文档配置数据。"""
     url = f"https://www.{_DOC88_DOMAIN}/{_API_DOCINFO}{p_code}"
-    reponse = get_request(url, referer=True, cffi=True, cookie=cookie)
+    reponse = get_request(
+        url,
+        referer=True,
+        cffi=True,
+        cookie=cookie,
+        profile="xhr",
+    )
     if not reponse.text:
         raise KeyError
     xml = decode(reponse.text, key2)
@@ -845,6 +853,17 @@ if __name__ == "__main__":
 
     # 启动时先获取一次 doc88 Cookie，后续请求将自动复用
     refresh_cookie()
+
+    # 检测登录状态；未登录时询问是否微信扫码登录。
+    # 登录过程中按 Ctrl+C 会取消登录，并以游客方式继续。
+    try:
+        from login import prompt_login
+
+        prompt_login()
+    except KeyboardInterrupt:
+        print("\n已取消登录，将以游客方式继续。")
+    except Exception as err:
+        logw(f"登录流程异常：{err}")
 
     # 初始化更新管理器并检查必需/可选工具依赖
     update = Update(cfg2)

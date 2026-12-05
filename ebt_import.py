@@ -188,7 +188,7 @@ def build_cfg(
         "p_name": f"Unknown Document {pk_list[0]['p_code']}"
         if not doc_name
         else doc_name,
-        "p_upload_date": pk_list[0]["p_swf"].split("-")[1],
+        "p_upload_date": pk_list[0]["p_swf"].split("-")[1].split("|")[0],
         "pageCount": len(pk_list),
         "p_download": "0",
         "p_doc_format": "pdf",

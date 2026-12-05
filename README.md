@@ -1,6 +1,5 @@
 # **重要提示：**
-目前网站已添加人机验证（无论网络环境），无法直接通过脚本获取，建议在通过人机验证后**刷新网页**再手动获取 m_main 数据粘贴进行使用，也可通过（粘贴网址后提示）输入已验证过的 Cookie 中的 `JSESSIONID` 和 `cdb_sys_sid` 值临时获取文档（大约十分钟有效期）  
-后续更新会添加人机验证绕过机制和登录功能
+目前网站已添加人机验证（无论网络环境），现建议登录账号使用（目前仅支持微信二维码登录），若不方便登录（通过游客方式使用），建议在通过人机验证后**刷新网页**再手动获取 m_main 数据粘贴进行使用，也可通过（粘贴网址后提示）输入已验证过的 Cookie 中的 `JSESSIONID` 和 `cdb_sys_sid` 值临时获取文档（大约十分钟有效期）  
 
 ## 简介 / Introduction
 
@@ -25,7 +24,7 @@ A tool to extract and convert doc88 documents (non-screenshot).
 安装依赖：
 
 ```bash
-pip3 install retrying requests curl_cffi xmltodict
+pip3 install -r requirements.txt
 ```
 
 ### Java
@@ -75,6 +74,18 @@ python3 main.py
     ```
 - 首次运行会生成配置文件，检测更新并下载 ffdec 和 presse（用于 PDF 合并）。  
     On first run, there will be a configuration file `config.json`, then check the updates and download the ffdec and presse(uses for pdf merging).
+
+### 微信登录 / WeChat Login
+
+运行以下命令，并使用微信扫描终端中显示的二维码：
+
+```bash
+python3 login.py
+```
+
+登录成功后，Cookie 会加密保存到 `cookie.txt`。    
+已登录时 `login.py` 会直接显示账号，不再生成二维码。需要切换账号时运行 `python3 login.py --logout` 退出，再运行 `python3 login.py` 重新扫码；也可直接用 `python3 login.py --relogin` 强制重新登录。  
+Run the command above and scan the QR code shown in the terminal with WeChat. After login, the cookie is encrypted and saved to `cookie.txt` for `main.py` to reuse. If already logged in, `login.py` skips the QR code. Use `python3 login.py --logout` then `python3 login.py` to switch accounts, or `python3 login.py --relogin` to force a new login.
 
 
 ## 配置 / Configuration

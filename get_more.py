@@ -91,7 +91,14 @@ class GetMore:
                 self.level, offset, self.chunk_size, page_num
             )
             try:
-                response = get_request(url, cffi=False, content_type="", stream=True)
+                response = get_request(
+                    url,
+                    cffi=False,
+                    content_type="",
+                    stream=True,
+                    profile="fetch",
+                    accept="*/*",
+                )
             except Exception:
                 break
             if response.status_code != 200:
