@@ -14,6 +14,7 @@ from typing import Union
 
 import requests
 from curl_cffi import requests as requests_cffi
+from fake_useragent import UserAgent
 from retrying import retry
 
 from config import cfg2
@@ -76,6 +77,45 @@ def logw(t: str) -> None:
         file.write(log)
 
 
+_DEFAULT_USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36 Edg/150.0.0.0"
+)
+
+try:
+    _user_agent = UserAgent(platforms="desktop")
+except Exception:
+    # 数据加载失败时回退到固定 UA，避免影响程序启动
+    _user_agent = None
+
+
+def random_user_agent() -> str:
+    """返回一个随机的桌面浏览器 User-Agent。"""
+    if _user_agent is None:
+        return _DEFAULT_USER_AGENT
+    try:
+        return _user_agent.random
+    except Exception:
+        return getattr(_user_agent, "fallback", _DEFAULT_USER_AGENT)
+
+
+def ensure_user_agent() -> str:
+    """确保 cfg2.user_agent 已持久化，缺失时随机生成并写回 config.json。"""
+    user_agent = getattr(cfg2, "user_agent", "")
+    if user_agent:
+        return user_agent
+
+    user_agent = random_user_agent()
+    cfg2.user_agent = user_agent
+    try:
+        cfg2.save()
+    except OSError as err:
+        logw(f"保存 User-Agent 到 config.json 失败：{err}")
+    else:
+        print("已生成并保存随机 User-Agent 到 config.json。")
+    return user_agent
+
+
 def get_request(
     url: str,
     referer: bool = True,
@@ -99,9 +139,7 @@ def get_request(
         requests.Response 或 curl_cffi 的 Response。
     """
     headers = {
-        "User-Agent": (
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36 Edg/150.0.0.0"
-        ),
+        "User-Agent": getattr(cfg2, "user_agent", "") or random_user_agent(),
         "Content-Type": content_type,
         "Referer": "https://www.doc88.com/",
     }

@@ -36,13 +36,13 @@ from utils import (  # noqa: E402
     atomic_writes_file,
     choose,
     download,
+    ensure_user_agent,
     get_request,
     logw,
     ospath,
     read_file,
     special_path,
     write_file,
-    writes_file,
 )
 
 # ---------------------------------------------------------------------------
@@ -50,9 +50,85 @@ from utils import (  # noqa: E402
 # ---------------------------------------------------------------------------
 _DEBUG = False
 _DOC88_DOMAIN = "doc88.com"
+_DOC88_HOME = f"https://www.{_DOC88_DOMAIN}/"
 _CDN_DOMAIN = "doc88.piglin.eu.org"
 _API_DOCINFO = "doc.php?act=info&p_code="
 _RESIZE_SWF = True
+
+
+# ---------------------------------------------------------------------------
+# Cookie 管理
+# ---------------------------------------------------------------------------
+
+def load_cookie(path: str = "cookie.json") -> dict:
+    """读取 cookie 文件"""
+    try:
+        raw = read_file(path)
+    except OSError:
+        return {}
+
+    try:
+        data = json.loads(decode(raw))
+    except (TypeError, ValueError):
+        if choose("cookie.json 无效，是否删除并重新获取？ (Y/n): "):
+            os.remove(path)
+            cookie = get_cookie()
+            save_cookie(cookie)
+            return cookie
+    if isinstance(data, dict):
+        return data
+    return {}
+
+
+def save_cookie(cookie: dict, path: str = "cookie.json") -> None:
+    """使用 base 变体 1 加密保存 cookie 文件。"""
+    atomic_writes_file(encode(json.dumps(cookie)), path)
+
+
+def get_cookie(cookie: dict | None = None) -> dict:
+    """携带已有 Cookie 请求 doc88 首页，返回响应中新增/变更的 Cookie。"""
+    response = get_request(
+        _DOC88_HOME, referer=False, cffi=True, cookie=cookie
+    )
+    if response.status_code != 200:
+        raise RuntimeError(f"HTTP {response.status_code}")
+    return response.cookies.get_dict()
+
+
+def refresh_cookie(retries: int = 3) -> bool:
+    """携带已有 Cookie 请求 doc88 首页，并按需加密更新 cookie.json。
+
+    保留已有 Cookie（例如手动填写的 JSESSIONID），同名项以新值为准。
+    若响应未返回 Cookie，或返回的 Cookie 与已有内容一致，则跳过写入。
+    请求失败时最多重试 ``retries`` 次，仍失败则提示用户并继续运行。
+
+    Returns:
+        请求是否成功（无变化时也视为成功）。
+    """
+    last_error: Exception | None = None
+    for attempt in range(1, retries + 1):
+        try:
+            cookie = load_cookie()
+            new_cookies = get_cookie(cookie)
+            if not new_cookies:
+                print("响应中未包含 Cookie，保持现有 Cookie 不变。")
+                return True
+            merged = dict(cookie)
+            merged.update(new_cookies)
+            if merged == cookie:
+                print("Cookie 无变化，跳过更新。")
+                return True
+            save_cookie(merged)
+            print(f"已更新 Cookie（本次获取 {len(new_cookies)} 项）。")
+            return True
+        except Exception as err:
+            last_error = err
+            logw(f"获取 Cookie 失败（第 {attempt}/{retries} 次）：{err}")
+            if attempt < retries:
+                time.sleep(1)
+    print(f"警告：获取 Cookie 失败（已重试 {retries} 次）：{last_error}")
+    print("将继续使用已有 Cookie（如有）运行。")
+    return False
 
 
 # ---------------------------------------------------------------------------
@@ -68,11 +144,7 @@ def get_main_from_url(url: str, way: int = 2) -> dict | bool:
     if url.find(f"{_DOC88_DOMAIN}/p-") == -1 and url.find(f"{_CDN_DOMAIN}/p-") == -1:
         raise Exception("Invalid URL!")
     # 加载 cookie.json
-    cookie: dict = {}
-    try:
-        cookie = json.loads(read_file("cookie.json"))
-    except (FileNotFoundError, json.decoder.JSONDecodeError):
-        pass
+    cookie = load_cookie()
     # 方法 1
     if way == 1:
         try:
@@ -122,7 +194,7 @@ def get_main_from_url(url: str, way: int = 2) -> dict | bool:
                 elif not re.match(r'^[A-Z0-9]+$', cookie["JSESSIONID"]):
                     print("JSESSIONID 格式不正确！")
                     return False
-                writes_file(json.dumps(cookie), "cookie.json")
+                save_cookie(cookie)
                 return get_main_from_url(url, 2)
         return result
 
@@ -767,6 +839,12 @@ if __name__ == "__main__":
         "严禁用于任何商业或非法用途，使用该工具而产生的任何法律后果，"
         "用户需自行承担全部责任\n"
     )
+
+    # 确保 config.json 中已持久化 User-Agent（首次启动或配置缺失时自动生成）
+    ensure_user_agent()
+
+    # 启动时先获取一次 doc88 Cookie，后续请求将自动复用
+    refresh_cookie()
 
     # 初始化更新管理器并检查必需/可选工具依赖
     update = Update(cfg2)

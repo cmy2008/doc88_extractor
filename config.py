@@ -24,6 +24,7 @@ class Config:
             "o_pdf_path": "pdf/",
             "o_svg_path": "svg/",
             "proxy_url": "",
+            "user_agent": "",
             "ffdec_repo": "jindrapetrik/jpexs-decompiler",
             "svg2pdf_repo": "cmy2008/svg2pdf",
             "presse_repo" : "cmy2008/presse",
